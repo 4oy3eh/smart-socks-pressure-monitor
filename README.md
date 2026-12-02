@@ -1,116 +1,140 @@
-# SmartSocks
+# SmartSocks — real-time foot-pressure monitoring
 
-SmartSocks is the companion app for a pair of smart textile socks that measure how your weight is distributed
-under each foot. Each sock has six pressure sensors knitted into the sole. A small clip-on unit streams their
-readings over Bluetooth, and the app turns them into a live picture of plantar pressure, center of pressure (COP)
-and left/right balance. It can also record a session and play it back frame by frame.
+[![CI](https://github.com/4oy3eh/smart-socks-pressure-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/4oy3eh/smart-socks-pressure-monitor/actions/workflows/ci.yml)
+![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?logo=kotlin&logoColor=white)
+![Compose Multiplatform](https://img.shields.io/badge/Compose_Multiplatform-1.12-4285F4?logo=jetpackcompose&logoColor=white)
+![Platforms](https://img.shields.io/badge/platforms-Android_%7C_Windows-3DDC84)
+![Tests](https://img.shields.io/badge/tests-555-success)
 
-It runs on **Android** and **Windows** from one Kotlin Multiplatform codebase. A built-in simulator stands in for
-the socks, so you can try everything without the hardware.
+A cross-platform app for smart textile socks with pressure sensors knitted into the sole. It streams 12 sensors
+(six per foot) over Bluetooth at up to 200 Hz and shows plantar pressure, center of pressure (COP) and left/right
+balance live. It can record a session and replay it frame by frame.
 
-![Live COP view](docs/images/live-cop.png)
+I built it alone in Kotlin Multiplatform: one codebase for Android and Windows. The first version was my bachelor's
+thesis, and that app was used in a peer-reviewed study published in *Sensors* (2022), which I co-authored.
+
+![Live COP view: both insoles coloured by load, COP trails and left/right balance](docs/images/live-cop.png)
+
+## At a glance
+
+|  |  |
+|---|---|
+| **Role** | Sole developer: requirements, architecture, UI, signal processing, tests and CI |
+| **Stack** | Kotlin 2.4 · Kotlin Multiplatform · Compose Multiplatform · Coroutines and Flow · Bluetooth Classic (Android RFCOMM, jSerialComm on Windows) · Gradle · GitHub Actions |
+| **Size** | ~19k lines of Kotlin plus ~12k lines of tests (555 tests) across 6 Gradle modules |
+| **Research** | The original app was used in [a usability study with athletes](https://doi.org/10.3390/s22134779) (*Sensors*, 2022) |
+
+## Engineering highlights
+
+- **One codebase, two platforms.** The protocol, signal processing, recording and playback live in a pure-Kotlin
+  `core` module with no platform dependencies. Android and Windows only add a Bluetooth transport and a launcher.
+- **Real-time pipeline that never blocks the UI.** The sensor stream (up to 200 Hz per channel) runs independently
+  of rendering. The UI takes the latest state once per display frame, so a slow frame never drops or delays data.
+- **Allocation-free hot path.** Packet decoding reuses one buffer, and the per-sample analytics (baseline tracking,
+  calibration accumulators, the gait simulator) allocate nothing per sample.
+- **Developed and tested without the hardware.** Every device sits behind one transport interface. A gait simulator
+  and a replay of recorded raw data plug in like a real sock, so the whole app runs and is tested without socks.
+- **Resilient connections.** Each foot is an independent session that reconnects automatically after a dropout.
+  Recording survives reconnects and keeps running in the background on Android (foreground service).
+- **Signal processing.** FSR conductance as the load signal, automatic zeroing during walking, contact detection
+  with hysteresis, a 1€ filter on the COP and left/right sensitivity calibration from a 10-second weight shift.
+- **Quality gates.** 555 unit and integration tests, including coroutine tests on virtual time. ktlint formatting
+  through Spotless, and CI runs the full check on every push and pull request.
+
+## Features
+
+- **Live views.** *COP*: both insoles with each sensor coloured by load, a fading COP trail per foot, the combined
+  COP and the left/right balance. *Chart*: scrolling 5/10/30 s plots per foot or per sensor, plus the heel-to-toe
+  COP path. *Numbers*: each sensor's load, resistance and share, with totals and stream health.
+- **Calibration.** Zero point (lift the foot for 2 s), automatic zeroing while walking, and left/right balance
+  calibration that keeps the user's real asymmetry visible.
+- **Recording.** Processed data to CSV and raw packets alongside it, with markers. A foot that connects late joins
+  the running recording.
+- **Player.** Opens a recording like a video: time slider, 0.1×–4× speed, frame stepping, jump to the next heel
+  strike or marker, A–B loop and an overview strip of the whole session.
+- **No hardware needed.** Pick the simulator (walking, standing, lifted, weight shifting) or replay a recorded raw
+  dump as if it were a live sock.
+
+| Chart | Numbers | Player |
+|---|---|---|
+| ![Chart](docs/images/live-chart.png) | ![Numbers](docs/images/live-numbers.png) | ![Player](docs/images/player.png) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Platform
+        AD[app-desktop<br/>Windows launcher]
+        AA[app-android<br/>Activity, foreground service]
+        TD[transport-desktop<br/>COM port via jSerialComm]
+        TA[transport-android<br/>RFCOMM socket]
+    end
+    APP[app<br/>shared Compose UI and controllers]
+    CORE[core<br/>protocol · analytics · simulator<br/>session · recording · playback]
+
+    AD --> APP
+    AA --> APP
+    AA --> TA
+    APP --> TD
+    APP --> TA
+    APP --> CORE
+    TD --> CORE
+    TA --> CORE
+```
+
+| Module | Contents |
+|---|---|
+| `core/` | Platform-independent and fully unit-tested: packet protocol and decoder, calibration, load, COP, filters, balance, simulator and raw-dump replay, sessions, recording format and the playback engine. |
+| `app/` | The shared Compose Multiplatform UI and the controllers for live mode, recording and playback. |
+| `transport-desktop/`, `transport-android/` | The Bluetooth sock as a serial COM port (Windows) and as an RFCOMM socket (Android). |
+| `app-desktop/`, `app-android/` | Thin platform entry points. |
+
+## Run it
+
+You need **JDK 21**, plus the **Android SDK** for the Android build. Gradle comes with the wrapper.
+
+```bash
+./gradlew :app-desktop:run            # desktop app; both feet start on the simulator
+./gradlew :app-android:installDebug   # install on a connected device or emulator (Android 8.0+)
+./gradlew check                       # formatting (ktlint) and all tests
+```
+
+To use real socks, pair them in the system Bluetooth settings first, then pick them under the gear icon. On Windows a
+paired sock appears as a COM port.
+
+## How it works
+
+**Hardware.** Each sock has six force-sensitive resistors (FSR): medial and lateral under the forefoot, midfoot and
+heel. A clip-on unit samples up to 8 channels at up to 200 Hz and streams them over Bluetooth Serial Port Profile.
+
+**From raw counts to COP:**
+
+1. Each packet carries a 16-bit count per channel, which is converted to resistance using the sock's measurement range.
+2. FSR conductance (1/R) grows roughly linearly with force, so the load is the conductance in µS minus the unloaded
+   baseline.
+3. A foot is on the ground when its total load crosses an upper threshold and lifted when it falls below a lower one.
+4. The COP is the load-weighted mean of the sensor positions, smoothed with a 1€ filter.
+5. Each foot's share of the combined load gives the left/right balance.
+
+Loads are relative units (µS), not newtons. The app is a measurement and feedback tool, not a medical device. Protocol
+and formula notes (in Russian): [docs/legacy-analysis.md](docs/legacy-analysis.md).
 
 ## Background
 
-The original app was written as a bachelor's thesis (not published online). The app has been used in research on
-the sock system, for example in this usability study, where athletes performed single-leg squats and used the app's
-COP feedback to correct their foot pressure position:
+This repository is a from-scratch rewrite of my bachelor's thesis app, which was single-foot and Android-only
+(archived as [SensorApplication](https://github.com/4oy3eh/SensorApplication)). The rewrite connects both feet at
+once, runs on Android and Windows, and is covered by automated tests.
+
+The original app was used in this study, where athletes did single-leg squats and corrected their foot position from
+the app's COP feedback:
 
 > G. Semjonova, A. Davidovica, N. Kozlovskis, A. Okss, A. Katashevs.
 > **Smart Textile Sock System for Athletes' Self-Correction during Functional Tasks: Formative Usability Evaluation.**
 > *Sensors* 2022, 22(13), 4779. [doi:10.3390/s22134779](https://doi.org/10.3390/s22134779) ·
 > [PMC9268753](https://pmc.ncbi.nlm.nih.gov/articles/PMC9268753/)
 
-This repository is a from-scratch rewrite of that app. The original was single-foot and Android-only; it is archived as [SensorApplication](https://github.com/4oy3eh/SensorApplication). The
-rewrite connects both feet at once, is tested end to end, and keeps the UI smooth at the full sensor rate.
-
-## The hardware
-
-- **Sensors.** Six force-sensitive resistors (FSR) per sock: two under the metatarsals, two under the arch and two
-  on the heel, one medial and one lateral in each row. They are numbered 1–6: forefoot medial, forefoot lateral,
-  midfoot medial, midfoot lateral, heel medial, heel lateral. The right sock mirrors the left.
-- **Acquisition unit.** Snaps onto the sock and sits at the front of the shoe. It measures up to 8 channels at up to
-  200 Hz per channel and runs about 8 hours on a LiPo battery.
-- **Link.** Classic Bluetooth, Serial Port Profile (SPP). Android talks to the sock over an RFCOMM socket; on Windows
-  a paired sock appears as a COM port.
-
-## Features
-
-- **Two feet at once.** Each foot is its own independent connection with a live status, and it reconnects
-  automatically after a dropout.
-- **Live views:**
-  - **COP:** both insoles with each sensor coloured by load, the COP of each foot with a fading trail, the combined
-    COP between the feet, and the left/right balance.
-  - **Chart:** scrolling 5/10/30 s plots of the load per foot or the sum of the sensors you pick, every sensor of one
-    foot separately, and the heel-to-toe COP path.
-  - **Numbers:** an insole map with each sensor's load, resistance and share, plus totals, COP, contact and stream
-    health.
-- **Calibration:**
-  - **Zero point:** lift the foot for 2 s to remove the sensors' unloaded reading. Auto-zero keeps it right during
-    walking.
-  - **Balance (L/R):** shift your weight from side to side for 10 s. This corrects the sensitivity difference between
-    the two insoles without assuming you stand 50/50, so your real asymmetry still shows.
-- **Recording:** saves the processed data to CSV and the raw packets alongside it, with markers. Recording continues
-  in the background on Android and across reconnects. A foot that connects late joins the running recording.
-- **Player:** opens a recording like a video, with a time slider, 0.1×–4× speed, frame stepping, jumps to the next
-  heel strike or marker, A–B loop, and an overview strip of the whole session. It uses the same COP, Chart and
-  Numbers views as live mode.
-- **Without hardware:** pick the simulator (walking, standing, lifted, weight shifting) or replay a recorded raw dump
-  as if it were a live sock.
-
-| Chart | Numbers | Player |
-|---|---|---|
-| ![Chart](docs/images/live-chart.png) | ![Numbers](docs/images/live-numbers.png) | ![Player](docs/images/player.png) |
-
-## How the numbers are computed
-
-1. **Resistance.** Each packet carries a 16-bit count per channel. The count is converted to resistance using the
-   measurement range the sock was set to. A full-scale count means an open circuit, that is, no load.
-2. **Load.** An FSR's conductance (1/R) grows roughly linearly with force. The app therefore uses conductance in
-   microsiemens (µS) as the load, after subtracting the unloaded baseline.
-3. **Contact.** A foot counts as on the ground when its total load crosses an on threshold, and as lifted when it
-   drops below a lower off threshold.
-4. **COP.** The center of pressure is the load-weighted mean of the sensor positions, smoothed with a 1€ filter.
-5. **Balance.** Each foot's share of the combined load gives the left/right balance.
-
-The loads are relative units (µS), not newtons. The app is a measurement and feedback tool, not a medical device.
-
-## Running it
-
-You need **JDK 21**, plus the **Android SDK** for the Android build. Gradle is bundled with the wrapper.
-
-```bash
-./gradlew check                       # format check (ktlint) + all tests
-./gradlew :app-desktop:run            # desktop app
-./gradlew :app-android:installDebug   # install on a connected device or emulator
-```
-
-Both feet start on the simulator. Pick a real sock under the gear icon:
-
-- **Windows:** pair the sock in the Windows Bluetooth settings first. It then appears as a COM port.
-- **Android:** pair the sock in the system Bluetooth settings, then pick it from the paired devices list.
-
-## Project layout
-
-| Module | Contents |
-|---|---|
-| `core/` | Platform-independent logic, fully unit-tested: packet protocol and decoder, calibration, load, COP, filters, balance, simulator and raw-dump replay, session handling, recording format and the playback engine. |
-| `transport-desktop/` | Bluetooth sock as a serial COM port (jSerialComm). |
-| `transport-android/` | Bluetooth sock over an RFCOMM socket. |
-| `app/` | The shared Compose Multiplatform UI and app logic. |
-| `app-desktop/`, `app-android/` | Thin platform entry points. |
-
-Notes on the device protocol and the formulas: [docs/legacy-analysis.md](docs/legacy-analysis.md) (in Russian).
-
-## Status
-
-The app is complete on the simulator and on replayed data. It has not yet been tested end to end with real socks.
-Some protocol details still have to be confirmed on the hardware: the start command order, a few unknown packet
-bytes and which Bluetooth connection method works.
-
-## Related publication
-
-The usability study mentioned above, which used the original app:
+<details>
+<summary>BibTeX</summary>
 
 ```bibtex
 @article{semjonova2022smartsocks,
@@ -124,3 +148,11 @@ The usability study mentioned above, which used the original app:
   doi     = {10.3390/s22134779}
 }
 ```
+
+</details>
+
+## Status
+
+The app is feature-complete and tested on the simulator and on replayed recordings. It has not yet been run end to
+end with real socks, so a few protocol details still need confirming on the hardware: the start command order, some
+unknown packet bytes and which Bluetooth connection method works best.
