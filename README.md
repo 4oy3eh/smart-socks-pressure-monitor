@@ -151,8 +151,3 @@ the app's COP feedback:
 
 </details>
 
-## Status
-
-The app is feature-complete and tested on the simulator and on replayed recordings. It has not yet been run end to
-end with real socks, so a few protocol details still need confirming on the hardware: the start command order, some
-unknown packet bytes and which Bluetooth connection method works best.
